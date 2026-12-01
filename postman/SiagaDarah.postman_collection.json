@@ -1,0 +1,550 @@
+{
+  "info": {
+    "_postman_id": "d83c1571-f785-4cbd-8426-3e61bf3da40c",
+    "name": "SiagaDarah API",
+    "description": "Postman collection for the SiagaDarah Laravel REST API. Start the Laravel server, run `php artisan migrate --seed`, and set the seeded admin password in the admin_password collection variable. Register a nakes account using a real test file for STR, approve it with the admin account, then create a request. The default profile and request examples use Jakarta coordinates and O-negative blood. No patient data is sent or returned. Set the `api` collection variable if the server does not run at http://127.0.0.1:8000/api/v1. The registration request for nakes uses multipart form-data; select a local PDF/JPG/PNG file for the `str` field in Postman before sending.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "variable": [
+    { "key": "api", "value": "http://127.0.0.1:8000/api/v1", "type": "string" },
+    { "key": "test_password", "value": "TestPassword123!", "type": "string" },
+    { "key": "donor_email", "value": "", "type": "string" },
+    { "key": "nakes_email", "value": "", "type": "string" },
+    { "key": "admin_email", "value": "admin@example.test", "type": "string" },
+    { "key": "admin_password", "value": "", "type": "string" },
+    { "key": "donor_token", "value": "", "type": "string" },
+    { "key": "nakes_token", "value": "", "type": "string" },
+    { "key": "admin_token", "value": "", "type": "string" },
+    { "key": "donor_id", "value": "", "type": "string" },
+    { "key": "nakes_id", "value": "", "type": "string" },
+    { "key": "request_id", "value": "", "type": "string" },
+    { "key": "arrival_code", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "01 - Setup and authentication",
+      "description": "Run the donor setup and nakes registration first. The admin password is printed by the seeder only when it creates a new admin account; copy it to the admin_password collection variable.",
+      "item": [
+        {
+          "name": "Register donor",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('donor_email')) {",
+                  "  pm.collectionVariables.set('donor_email', `donor-${Date.now()}@example.test`);",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Donor registered', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "if (body.token) pm.collectionVariables.set('donor_token', body.token);",
+                  "if (body.data && body.data.id) pm.collectionVariables.set('donor_id', body.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Donor Test\",\n  \"email\": \"{{donor_email}}\",\n  \"password\": \"{{test_password}}\",\n  \"password_confirmation\": \"{{test_password}}\",\n  \"role\": \"user\",\n  \"device_name\": \"Postman donor\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{api}}/auth/register"
+          }
+        },
+        {
+          "name": "Update donor profile",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('Profile saved', () => pm.response.to.have.status(200));"]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "PUT",
+            "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"blood_type\": \"O\",\n  \"rhesus\": \"negative\",\n  \"phone\": \"081234567890\",\n  \"birth_date\": \"1995-05-10\",\n  \"latitude\": -6.2000000,\n  \"longitude\": 106.8167000,\n  \"location_text\": \"Jakarta Pusat\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{api}}/donor/profile"
+          }
+        },
+        {
+          "name": "Register nakes (select STR file before sending)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('nakes_email')) {",
+                  "  pm.collectionVariables.set('nakes_email', `nakes-${Date.now()}@example.test`);",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Nakes registered and pending review', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "if (body.token) pm.collectionVariables.set('nakes_token', body.token);",
+                  "if (body.data && body.data.id) pm.collectionVariables.set('nakes_id', body.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "name", "value": "Nakes Test", "type": "text" },
+                { "key": "email", "value": "{{nakes_email}}", "type": "text" },
+                { "key": "password", "value": "{{test_password}}", "type": "text" },
+                { "key": "password_confirmation", "value": "{{test_password}}", "type": "text" },
+                { "key": "role", "value": "nakes", "type": "text" },
+                { "key": "device_name", "value": "Postman nakes", "type": "text" },
+                { "key": "str", "type": "file", "src": "" }
+              ]
+            },
+            "url": "{{api}}/auth/register"
+          }
+        },
+        {
+          "name": "Login donor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Donor login succeeded', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "if (body.token) pm.collectionVariables.set('donor_token', body.token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{donor_email}}\",\n  \"password\": \"{{test_password}}\",\n  \"device_name\": \"Postman donor\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{api}}/auth/login"
+          }
+        },
+        {
+          "name": "Login admin (set seeded password first)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Admin login succeeded', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "if (body.token) pm.collectionVariables.set('admin_token', body.token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{admin_email}}\",\n  \"password\": \"{{admin_password}}\",\n  \"device_name\": \"Postman admin\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{api}}/auth/login"
+          }
+        },
+        {
+          "name": "Login nakes",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Nakes login succeeded', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "if (body.token) pm.collectionVariables.set('nakes_token', body.token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{nakes_email}}\",\n  \"password\": \"{{test_password}}\",\n  \"device_name\": \"Postman nakes\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{api}}/auth/login"
+          }
+        },
+        {
+          "name": "Get current user (donor)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/me"
+          }
+        },
+        {
+          "name": "Logout donor",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/auth/logout"
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Admin: verify nakes",
+      "item": [
+        {
+          "name": "List pending nakes",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Pending nakes listed', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const profile = (body.data || []).find(item => item.user && item.user.email === pm.collectionVariables.get('nakes_email'));",
+                  "if (profile && profile.user) pm.collectionVariables.set('nakes_id', profile.user.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/nakes?status=pending"
+          }
+        },
+        {
+          "name": "Download nakes STR",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/nakes/{{nakes_id}}/str"
+          }
+        },
+        {
+          "name": "Approve nakes STR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('Nakes approved', () => pm.response.to.have.status(200));"]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/nakes/{{nakes_id}}/approve"
+          }
+        },
+        {
+          "name": "Reject nakes STR (alternative to approve)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rejection_reason\": \"Dokumen uji tidak dapat diverifikasi.\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{api}}/admin/nakes/{{nakes_id}}/reject"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Nakes: blood requests",
+      "item": [
+        {
+          "name": "Create request (single unit demo)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Request created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "if (body.data && body.data.id) pm.collectionVariables.set('request_id', body.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{nakes_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"blood_type\": \"O\",\n  \"rhesus\": \"negative\",\n  \"requested_units\": 1,\n  \"urgency\": \"urgent\",\n  \"hospital_location_text\": \"RS Demo Jakarta Pusat\",\n  \"latitude\": -6.2000000,\n  \"longitude\": 106.8167000\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{api}}/nakes/requests"
+          }
+        },
+        {
+          "name": "List my requests",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{nakes_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/nakes/requests"
+          }
+        },
+        {
+          "name": "Request detail and donor summary",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{nakes_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/nakes/requests/{{request_id}}"
+          }
+        },
+        {
+          "name": "Confirm donor arrival (QR code)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{nakes_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{arrival_code}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{api}}/nakes/requests/{{request_id}}/arrivals/confirm"
+          }
+        },
+        {
+          "name": "Complete fulfilled request",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{nakes_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/nakes/requests/{{request_id}}/complete"
+          }
+        },
+        {
+          "name": "Cancel active request (alternative to complete)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{nakes_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/nakes/requests/{{request_id}}/cancel"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Donor: requests and history",
+      "item": [
+        {
+          "name": "Get donor profile",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/donor/profile"
+          }
+        },
+        {
+          "name": "List incoming requests (captures first request ID)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Incoming requests listed', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const invitation = (body.data || [])[0];",
+                  "if (invitation && invitation.request_id) pm.collectionVariables.set('request_id', invitation.request_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/donor/requests"
+          }
+        },
+        {
+          "name": "Open request",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/donor/requests/{{request_id}}/open"
+          }
+        },
+        {
+          "name": "Request detail (no patient data)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/donor/requests/{{request_id}}"
+          }
+        },
+        {
+          "name": "Mark OTW (reserves one unit)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('OTW accepted; check 409 when quota is full', () => pm.expect([200, 409]).to.include(pm.response.code));"]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/donor/requests/{{request_id}}/otw"
+          }
+        },
+        {
+          "name": "Get arrival QR payload (captures code)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Arrival code returned', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "if (body.data && body.data.code) pm.collectionVariables.set('arrival_code', body.data.code);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/donor/requests/{{request_id}}/arrival-code"
+          }
+        },
+        {
+          "name": "Decline incoming request (alternative to OTW)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/donor/requests/{{request_id}}/decline"
+          }
+        },
+        {
+          "name": "Donor history and cooldown",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{donor_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/donor/history"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Admin: monitoring and accounts",
+      "item": [
+        {
+          "name": "All blood requests",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/requests"
+          }
+        },
+        {
+          "name": "List accounts",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/users?role=user&is_active=1"
+          }
+        },
+        {
+          "name": "Account detail",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/users/{{donor_id}}"
+          }
+        },
+        {
+          "name": "Deactivate account (destructive)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/users/{{donor_id}}/deactivate"
+          }
+        },
+        {
+          "name": "Statistics",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/statistics"
+          }
+        }
+      ]
+    }
+  ]
+}
