@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d83c1571-f785-4cbd-8426-3e61bf3da40c",
     "name": "SiagaDarah API",
-    "description": "Postman collection for the SiagaDarah Laravel REST API. Start the Laravel server, run `php artisan migrate --seed`, and set the seeded admin password in the admin_password collection variable. Register a nakes account using a real test file for STR, approve it with the admin account, then create a request. The default profile and request examples use Jakarta coordinates and O-negative blood. No patient data is sent or returned. Set the `api` collection variable if the server does not run at http://127.0.0.1:8000/api/v1. The registration request for nakes uses multipart form-data; select a local PDF/JPG/PNG file for the `str` field in Postman before sending.",
+    "description": "Postman collection for the SiagaDarah Laravel REST API. Start the Laravel server, run `php artisan migrate --seed`, and set the seeded admin password in the admin_password collection variable. Register a nakes account using a real test file for STR and a new facility request, approve the facility and STR with the admin account, then create a request. The default profile and request examples use Jakarta coordinates and O-negative blood. No patient data is sent or returned. Set the `api` collection variable if the server does not run at http://127.0.0.1:8000/api/v1. The registration request for nakes uses multipart form-data; select a local PDF/JPG/PNG file for the `str` field in Postman before sending.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -21,7 +21,8 @@
     { "key": "donor_id", "value": "", "type": "string" },
     { "key": "nakes_id", "value": "", "type": "string" },
     { "key": "request_id", "value": "", "type": "string" },
-    { "key": "arrival_code", "value": "", "type": "string" }
+    { "key": "arrival_code", "value": "", "type": "string" },
+    { "key": "hospital_id", "value": "", "type": "string" }
   ],
   "item": [
     {
@@ -111,7 +112,8 @@
                   "pm.test('Nakes registered and pending review', () => pm.response.to.have.status(201));",
                   "const body = pm.response.json();",
                   "if (body.token) pm.collectionVariables.set('nakes_token', body.token);",
-                  "if (body.data && body.data.id) pm.collectionVariables.set('nakes_id', body.data.id);"
+                  "if (body.data && body.data.id) pm.collectionVariables.set('nakes_id', body.data.id);",
+                  "if (body.data && body.data.hospital) pm.collectionVariables.set('hospital_id', body.data.hospital.id);"
                 ]
               }
             }
@@ -128,6 +130,15 @@
                 { "key": "password_confirmation", "value": "{{test_password}}", "type": "text" },
                 { "key": "role", "value": "nakes", "type": "text" },
                 { "key": "device_name", "value": "Postman nakes", "type": "text" },
+                { "key": "hospital[name]", "value": "UTD Postman Test", "type": "text" },
+                { "key": "hospital[kind]", "value": "UTD", "type": "text" },
+                { "key": "hospital[unit]", "value": "Unit Donor Darah", "type": "text" },
+                { "key": "hospital[address]", "value": "Jl. Contoh No. 1", "type": "text" },
+                { "key": "hospital[city]", "value": "Bandung", "type": "text" },
+                { "key": "hospital[phone]", "value": "0221234567", "type": "text" },
+                { "key": "hospital[latitude]", "value": "-6.9", "type": "text" },
+                { "key": "hospital[longitude]", "value": "107.6", "type": "text" },
+                { "key": "hospital[open_hours]", "value": "Setiap hari, 24 jam", "type": "text" },
                 { "key": "str", "type": "file", "src": "" }
               ]
             },
@@ -235,6 +246,24 @@
     {
       "name": "02 - Admin: verify nakes",
       "item": [
+        {
+          "name": "Approve requested hospital",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text",
+                "exec": ["pm.test('Hospital approved', () => pm.response.to.have.status(200));"]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{admin_token}}", "type": "string" }] },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{api}}/admin/hospitals/{{hospital_id}}/approve"
+          }
+        },
         {
           "name": "List pending nakes",
           "event": [

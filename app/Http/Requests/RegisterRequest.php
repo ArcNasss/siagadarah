@@ -24,7 +24,7 @@ class RegisterRequest extends FormRequest
      */
     public function rules(): array
     {
-        return [
+        $rules = [
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')],
             'phone' => ['nullable', 'required_if:role,user', 'regex:/^08\d{8,11}$/', Rule::unique('users', 'phone')],
@@ -39,6 +39,20 @@ class RegisterRequest extends FormRequest
                 'max:5120',
             ],
         ];
+
+        if ($this->input('role') === 'nakes') {
+            $rules = array_merge($rules, HospitalAssignmentRules::rules());
+        }
+
+        return $rules;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return HospitalAssignmentRules::messages();
     }
 
     protected function prepareForValidation(): void

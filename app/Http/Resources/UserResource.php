@@ -30,6 +30,16 @@ class UserResource extends JsonResource
                 'nakesProfile',
                 fn () => $this->nakesProfile ? NakesProfileResource::make($this->nakesProfile) : null,
             ),
+            'staff' => $this->when(
+                $this->role === 'nakes' && $this->relationLoaded('hospitalStaff'),
+                fn () => $this->hospitalStaff ? HospitalStaffResource::make($this->hospitalStaff) : null,
+            ),
+            'hospital' => $this->when(
+                $this->role === 'nakes' && $this->relationLoaded('hospitalStaff'),
+                fn () => $this->hospitalStaff?->hospital
+                    ? HospitalResource::make($this->hospitalStaff->hospital)
+                    : null,
+            ),
         ];
     }
 }

@@ -30,6 +30,11 @@ class User extends Authenticatable
         return $this->hasOne(NakesProfile::class);
     }
 
+    public function hospitalStaff(): HasOne
+    {
+        return $this->hasOne(HospitalStaff::class);
+    }
+
     public function bloodRequests(): HasMany
     {
         return $this->hasMany(BloodRequest::class, 'nakes_id');

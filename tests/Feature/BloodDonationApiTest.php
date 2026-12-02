@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\BloodRequest;
 use App\Models\District;
 use App\Models\DonorProfile;
+use App\Models\Hospital;
 use App\Models\NakesProfile;
 use App\Models\User;
 use App\Services\DonorMatchingService;
@@ -165,6 +166,17 @@ class BloodDonationApiTest extends TestCase
             'password_confirmation' => 'password1234',
             'role' => 'nakes',
             'str' => UploadedFile::fake()->create('str.pdf', 100, 'application/pdf'),
+            'hospital' => [
+                'name' => 'UTD Contoh',
+                'kind' => 'UTD',
+                'unit' => 'Unit Donor Darah',
+                'address' => 'Jl. Contoh No. 1',
+                'city' => 'Bandung',
+                'phone' => '0221234567',
+                'latitude' => -6.9,
+                'longitude' => 107.6,
+                'open_hours' => 'Setiap hari, 24 jam',
+            ],
         ], ['Accept' => 'application/json'])->assertCreated();
 
         $nakes = User::query()->where('email', 'nakes-baru@example.test')->firstOrFail();
@@ -174,7 +186,176 @@ class BloodDonationApiTest extends TestCase
         $this->withToken($response->json('token'))
             ->getJson('/api/v1/me')
             ->assertOk()
-            ->assertJsonPath('data.nakes_profile.verification_status', 'pending');
+            ->assertJsonPath('data.nakes_profile.verification_status', 'pending')
+            ->assertJsonPath('data.staff.user_id', $nakes->id)
+            ->assertJsonPath('data.staff.position', 'Petugas')
+            ->assertJsonPath('data.hospital.name', 'UTD Contoh')
+            ->assertJsonPath('data.hospital.verification_status', 'pending')
+            ->assertJsonPath('data.hospital.address', 'Jl. Contoh No. 1')
+            ->assertJsonPath('data.hospital.open_hours', 'Setiap hari, 24 jam');
+
+        $this->assertDatabaseHas('hospital_staff', [
+            'user_id' => $nakes->id,
+            'hospital_id' => $nakes->hospitalStaff->hospital_id,
+        ]);
+        $this->assertDatabaseHas('hospitals', [
+            'id' => $nakes->hospitalStaff->hospital_id,
+            'verification_status' => 'pending',
+            'is_active' => false,
+        ]);
+    }
+
+    public function test_nakes_can_select_only_an_active_approved_hospital(): void
+    {
+        Storage::fake('local');
+        $hospital = Hospital::query()->create([
+            'name' => 'RS Aktif',
+            'kind' => 'RS',
+            'address' => 'Jl. Sehat No. 1',
+            'city' => 'Bandung',
+            'latitude' => -6.9,
+            'longitude' => 107.6,
+            'is_active' => true,
+            'verification_status' => 'approved',
+        ]);
+
+        $this->post('/api/v1/auth/register', [
+            'name' => 'Nakes Pilih RS',
+            'email' => 'nakes-pilih-rs@example.test',
+            'password' => 'password1234',
+            'password_confirmation' => 'password1234',
+            'role' => 'nakes',
+            'hospital_id' => $hospital->id,
+            'str' => UploadedFile::fake()->create('str.pdf', 100, 'application/pdf'),
+        ], ['Accept' => 'application/json'])->assertCreated()
+            ->assertJsonPath('data.hospital.id', $hospital->id)
+            ->assertJsonPath('data.hospital.verification_status', 'approved');
+
+        $pendingHospital = Hospital::query()->create([
+            'name' => 'RS Pending',
+            'kind' => 'RS',
+            'address' => 'Jl. Sehat No. 2',
+            'city' => 'Bandung',
+            'is_active' => false,
+            'verification_status' => 'pending',
+        ]);
+
+        $this->post('/api/v1/auth/register', [
+            'name' => 'Nakes Pilih RS Pending',
+            'email' => 'nakes-rs-pending@example.test',
+            'password' => 'password1234',
+            'password_confirmation' => 'password1234',
+            'role' => 'nakes',
+            'hospital_id' => $pendingHospital->id,
+            'str' => UploadedFile::fake()->create('str.pdf', 100, 'application/pdf'),
+        ], ['Accept' => 'application/json'])->assertUnprocessable()
+            ->assertJsonValidationErrors('hospital_id');
+
+        $this->assertDatabaseMissing('users', ['email' => 'nakes-rs-pending@example.test']);
+    }
+
+    public function test_admin_can_approve_a_pending_hospital_for_nakes_selection(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $hospital = Hospital::query()->create([
+            'name' => 'UTD Menunggu',
+            'kind' => 'UTD',
+            'address' => 'Jl. Sehat No. 3',
+            'city' => 'Bandung',
+            'is_active' => false,
+            'verification_status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($admin, ['role:admin']);
+        $this->getJson('/api/v1/hospitals')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+
+        $this->postJson("/api/v1/admin/hospitals/{$hospital->id}/approve")
+            ->assertOk()
+            ->assertJsonPath('data.is_active', true)
+            ->assertJsonPath('data.verification_status', 'approved');
+
+        $this->getJson('/api/v1/hospitals')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $hospital->id);
+
+        $this->assertDatabaseHas('hospitals', [
+            'id' => $hospital->id,
+            'is_active' => true,
+            'verification_status' => 'approved',
+        ]);
+    }
+
+    public function test_admin_can_reject_a_pending_hospital_and_cannot_reapprove_it(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $hospital = Hospital::query()->create([
+            'name' => 'RS Ditolak',
+            'kind' => 'RS',
+            'address' => 'Jl. Sehat No. 5',
+            'city' => 'Bandung',
+            'is_active' => false,
+            'verification_status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($admin, ['role:admin']);
+        $this->postJson("/api/v1/admin/hospitals/{$hospital->id}/reject", [
+            'rejection_reason' => 'Dokumen fasilitas belum lengkap.',
+        ])->assertOk()
+            ->assertJsonPath('data.verification_status', 'rejected')
+            ->assertJsonPath('data.rejection_reason', 'Dokumen fasilitas belum lengkap.');
+
+        $this->postJson("/api/v1/admin/hospitals/{$hospital->id}/approve")->assertStatus(409);
+
+        $this->assertDatabaseHas('hospitals', [
+            'id' => $hospital->id,
+            'is_active' => false,
+            'verification_status' => 'rejected',
+            'rejection_reason' => 'Dokumen fasilitas belum lengkap.',
+        ]);
+    }
+
+    public function test_existing_nakes_can_attach_to_an_approved_hospital(): void
+    {
+        $nakes = $this->createNakes('approved');
+        $hospital = Hospital::query()->create([
+            'name' => 'RS Pilihan',
+            'kind' => 'RS',
+            'address' => 'Jl. Sehat No. 4',
+            'city' => 'Bandung',
+            'is_active' => true,
+            'verification_status' => 'approved',
+        ]);
+
+        Sanctum::actingAs($nakes, ['role:nakes']);
+        $this->putJson('/api/v1/nakes/hospital', ['hospital_id' => $hospital->id])
+            ->assertOk()
+            ->assertJsonPath('data.staff.hospital_id', $hospital->id)
+            ->assertJsonPath('data.hospital.name', 'RS Pilihan');
+
+        $this->patchJson('/api/v1/nakes/hospital', [])->assertUnprocessable();
+
+        $this->patchJson('/api/v1/nakes/hospital', [
+            'address' => 'Jl. Sehat No. 40',
+            'latitude' => -6.91,
+            'longitude' => 107.61,
+            'phone' => '0227654321',
+            'open_hours' => 'Setiap hari, 24 jam',
+        ])->assertOk()
+            ->assertJsonPath('data.hospital.address', 'Jl. Sehat No. 40')
+            ->assertJsonPath('data.hospital.latitude', -6.91)
+            ->assertJsonPath('data.hospital.open_hours', 'Setiap hari, 24 jam');
+
+        $this->assertDatabaseHas('hospital_staff', [
+            'user_id' => $nakes->id,
+            'hospital_id' => $hospital->id,
+        ]);
+        $this->assertDatabaseHas('hospitals', [
+            'id' => $hospital->id,
+            'address' => 'Jl. Sehat No. 40',
+            'phone' => '0227654321',
+        ]);
     }
 
     public function test_admin_must_have_a_stored_str_before_approving_nakes_to_create_requests(): void

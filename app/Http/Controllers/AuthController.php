@@ -9,6 +9,7 @@ use App\Http\Resources\UserResource;
 use App\Models\DonorProfile;
 use App\Models\NakesProfile;
 use App\Models\User;
+use App\Services\NakesHospitalAssignmentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -16,12 +17,14 @@ use Illuminate\Support\Facades\Hash;
 
 class AuthController extends Controller
 {
-    public function register(RegisterRequest $request): JsonResponse
-    {
+    public function register(
+        RegisterRequest $request,
+        NakesHospitalAssignmentService $hospitalAssignment,
+    ): JsonResponse {
         $validated = $request->validated();
         $strPath = $request->file('str')?->store('nakes-str', 'local');
 
-        $user = DB::transaction(function () use ($validated, $strPath): User {
+        $user = DB::transaction(function () use ($validated, $strPath, $hospitalAssignment): User {
             $user = User::create([
                 'name' => $validated['name'],
                 'email' => $validated['email'] ?? null,
@@ -44,6 +47,8 @@ class AuthController extends Controller
                     'str_path' => $strPath,
                     'verification_status' => 'pending',
                 ]);
+
+                $hospitalAssignment->assign($user, $validated);
             }
 
             return $user;
@@ -55,7 +60,11 @@ class AuthController extends Controller
         )->plainTextToken;
 
         return response()->json([
-            'data' => UserResource::make($user->load(['donorProfile.district', 'nakesProfile'])),
+            'data' => UserResource::make($user->load([
+                'donorProfile.district',
+                'nakesProfile',
+                'hospitalStaff.hospital',
+            ])),
             'token' => $token,
         ], 201);
     }
@@ -84,7 +93,11 @@ class AuthController extends Controller
         )->plainTextToken;
 
         return response()->json([
-            'data' => UserResource::make($user->load(['donorProfile.district', 'nakesProfile'])),
+            'data' => UserResource::make($user->load([
+                'donorProfile.district',
+                'nakesProfile',
+                'hospitalStaff.hospital',
+            ])),
             'token' => $token,
         ]);
     }
@@ -98,7 +111,11 @@ class AuthController extends Controller
 
     public function me(Request $request): UserResource
     {
-        return UserResource::make($request->user()->load(['donorProfile.district', 'nakesProfile']));
+        return UserResource::make($request->user()->load([
+            'donorProfile.district',
+            'nakesProfile',
+            'hospitalStaff.hospital',
+        ]));
     }
 
     public function phoneAvailability(PhoneAvailabilityRequest $request): JsonResponse

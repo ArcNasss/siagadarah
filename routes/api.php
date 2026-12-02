@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AdminHospitalController;
 use App\Http\Controllers\AdminNakesController;
 use App\Http\Controllers\AdminRequestController;
 use App\Http\Controllers\AdminStatisticsController;
@@ -9,12 +10,14 @@ use App\Http\Controllers\DistrictController;
 use App\Http\Controllers\DonorApiController;
 use App\Http\Controllers\DonorProfileController;
 use App\Http\Controllers\DonorRequestController;
+use App\Http\Controllers\HospitalApiController;
 use App\Http\Controllers\NakesRequestController;
 use App\Http\Controllers\NotificationApiController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
     Route::get('/districts', [DistrictController::class, 'index']);
+    Route::get('/hospitals', [HospitalApiController::class, 'index']);
 
     Route::prefix('auth')->group(function () {
         Route::post('/register', [AuthController::class, 'register']);
@@ -48,6 +51,8 @@ Route::prefix('v1')->group(function () {
     });
 
     Route::middleware(['auth:sanctum', 'role:nakes'])->prefix('nakes')->group(function () {
+        Route::put('/hospital', [HospitalApiController::class, 'update']);
+        Route::patch('/hospital', [HospitalApiController::class, 'updateDetails']);
         Route::get('/requests', [NakesRequestController::class, 'index']);
         Route::post('/requests', [NakesRequestController::class, 'store']);
         Route::get('/requests/{bloodRequest}', [NakesRequestController::class, 'show']);
@@ -57,6 +62,10 @@ Route::prefix('v1')->group(function () {
     });
 
     Route::middleware(['auth:sanctum', 'role:admin'])->prefix('admin')->group(function () {
+        Route::get('/hospitals', [AdminHospitalController::class, 'index']);
+        Route::post('/hospitals', [AdminHospitalController::class, 'store']);
+        Route::post('/hospitals/{hospital}/approve', [AdminHospitalController::class, 'approve']);
+        Route::post('/hospitals/{hospital}/reject', [AdminHospitalController::class, 'reject']);
         Route::get('/nakes', [AdminNakesController::class, 'index']);
         Route::get('/nakes/{nakes}', [AdminNakesController::class, 'show']);
         Route::get('/nakes/{nakes}/str', [AdminNakesController::class, 'downloadStr']);
