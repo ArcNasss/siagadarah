@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Resources\RequestDonorResource;
 use App\Models\BloodRequest;
 use App\Models\RequestDonor;
+use App\Services\DonorMatchingService;
 use App\Services\RequestWorkflow;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -13,9 +14,12 @@ use Illuminate\Support\Facades\Gate;
 
 class DonorRequestController extends Controller
 {
-    public function index(Request $request): AnonymousResourceCollection
+    public function index(Request $request, DonorMatchingService $matching, RequestWorkflow $workflow): AnonymousResourceCollection
     {
         Gate::authorize('viewAny', RequestDonor::class);
+        $workflow->expireOtwLocks();
+        $workflow->expireInvitations();
+        $matching->dispatchDueWaves();
 
         $records = RequestDonor::query()
             ->where('donor_id', $request->user()->id)
@@ -23,7 +27,7 @@ class DonorRequestController extends Controller
             ->whereHas('bloodRequest', fn ($query) => $query->where('status', 'active'))
             ->with('bloodRequest.nakes')
             ->latest('sent_at')
-            ->paginate(20);
+            ->paginate(min(max($request->integer('per_page', 20), 1), 100));
 
         return RequestDonorResource::collection($records);
     }

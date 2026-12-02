@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Requests\UpdateDonorProfileRequest;
 use App\Http\Resources\DonorProfileResource;
 use App\Models\District;
+use App\Services\DonorMatchingService;
 use Illuminate\Http\Request;
 
 class DonorProfileController extends Controller
@@ -19,7 +20,7 @@ class DonorProfileController extends Controller
         return DonorProfileResource::make($profile->load('district'));
     }
 
-    public function update(UpdateDonorProfileRequest $request): DonorProfileResource
+    public function update(UpdateDonorProfileRequest $request, DonorMatchingService $matching): DonorProfileResource
     {
         $validated = $request->validated();
         $user = $request->user();
@@ -51,6 +52,8 @@ class DonorProfileController extends Controller
         unset($validated['name'], $validated['phone']);
         $profile->fill($validated)->save();
 
-        return DonorProfileResource::make($profile->refresh()->load('district'));
+        $matching->matchDonorToActiveRequests($profile->refresh());
+
+        return DonorProfileResource::make($profile->load('district'));
     }
 }

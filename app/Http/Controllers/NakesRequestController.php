@@ -6,8 +6,8 @@ use App\Http\Requests\ConfirmArrivalRequest;
 use App\Http\Requests\StoreBloodRequestRequest;
 use App\Http\Resources\BloodRequestResource;
 use App\Http\Resources\RequestDonorResource;
-use App\Jobs\SendRequestDonorWave;
 use App\Models\BloodRequest;
+use App\Services\DonorMatchingService;
 use App\Services\RequestWorkflow;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -15,9 +15,10 @@ use Illuminate\Support\Facades\Gate;
 
 class NakesRequestController extends Controller
 {
-    public function index(): AnonymousResourceCollection
+    public function index(DonorMatchingService $matching): AnonymousResourceCollection
     {
         Gate::authorize('viewAny', BloodRequest::class);
+        $matching->dispatchDueWaves();
 
         $requests = BloodRequest::query()
             ->where('nakes_id', auth()->id())
@@ -33,15 +34,21 @@ class NakesRequestController extends Controller
         return BloodRequestResource::collection($requests);
     }
 
-    public function store(StoreBloodRequestRequest $request): JsonResponse
+    public function store(StoreBloodRequestRequest $request, DonorMatchingService $matching): JsonResponse
     {
+        $hospital = $request->user()->hospitalStaff?->hospital;
+        $validated = $request->validated();
+
         $bloodRequest = BloodRequest::create([
-            ...$request->validated(),
+            'hospital_name' => $hospital?->name,
+            'hospital_phone' => $hospital?->phone,
+            ...$validated,
             'nakes_id' => $request->user()->id,
             'status' => 'active',
         ]);
 
-        SendRequestDonorWave::dispatch($bloodRequest->id, 0);
+        // Run initial matching synchronously so invitations exist even without a queue worker.
+        $matching->dispatchInitialWave($bloodRequest);
 
         return BloodRequestResource::make($bloodRequest)->response()->setStatusCode(201);
     }

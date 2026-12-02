@@ -705,6 +705,101 @@ class BloodDonationApiTest extends TestCase
             ->assertJsonPath('data.role', 'admin');
     }
 
+    public function test_nakes_blood_request_is_immediately_visible_to_matching_donors_without_queue_worker(): void
+    {
+        Queue::fake();
+
+        $nakes = $this->createNakes('approved');
+        $nearDonor = $this->createDonor();
+        $nearDonor->donorProfile->update([
+            'blood_type' => 'O',
+            'rhesus' => 'negative',
+            'latitude' => -6.888,
+            'longitude' => 107.617,
+            'is_available' => true,
+        ]);
+
+        Sanctum::actingAs($nakes, ['role:nakes']);
+        $created = $this->postJson('/api/v1/nakes/requests', [
+            'blood_type' => 'O',
+            'rhesus' => 'negative',
+            'requested_units' => 1,
+            'urgency' => 'urgent',
+            'hospital_location_text' => 'RS Sukajadi Bandung',
+            'latitude' => -6.882,
+            'longitude' => 107.592,
+        ])->assertCreated();
+
+        $requestId = $created->json('data.id');
+
+        Sanctum::actingAs($nearDonor, ['role:user']);
+        $this->getJson('/api/v1/donor/requests?per_page=100')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.request_id', $requestId)
+            ->assertJsonPath('data.0.status', 'sent');
+    }
+
+    public function test_nakes_blood_request_escalates_waves_when_no_donor_within_initial_radius_and_matches_later_donors(): void
+    {
+        Queue::fake();
+        config([
+            'donor.matching_radius_waves_km' => [5, 15, 30],
+            'donor.wave_delay_minutes' => 2,
+        ]);
+
+        $nakes = $this->createNakes('approved');
+        $mediumDonor = $this->createDonor();
+        $mediumDonor->donorProfile->update([
+            'blood_type' => 'O',
+            'rhesus' => 'negative',
+            'latitude' => -6.952,
+            'longitude' => 107.645,
+            'is_available' => true,
+        ]);
+
+        Sanctum::actingAs($nakes, ['role:nakes']);
+        $created = $this->postJson('/api/v1/nakes/requests', [
+            'blood_type' => 'O',
+            'rhesus' => 'negative',
+            'requested_units' => 1,
+            'urgency' => 'urgent',
+            'hospital_location_text' => 'RS Sukajadi Bandung',
+            'latitude' => -6.882,
+            'longitude' => 107.592,
+        ])->assertCreated();
+
+        $requestId = $created->json('data.id');
+
+        Sanctum::actingAs($mediumDonor, ['role:user']);
+        $this->getJson('/api/v1/donor/requests')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.request_id', $requestId)
+            ->assertJsonPath('data.0.wave_number', 2);
+
+        $lateDonor = $this->createDonor();
+        $lateDonor->donorProfile->update([
+            'blood_type' => 'A',
+            'rhesus' => 'positive',
+            'latitude' => -6.900,
+            'longitude' => 107.600,
+            'is_available' => false,
+        ]);
+
+        Sanctum::actingAs($lateDonor, ['role:user']);
+        $this->putJson('/api/v1/donor/profile', [
+            'blood_type' => 'O',
+            'rhesus' => 'negative',
+            'is_available' => true,
+        ])->assertOk();
+
+        $this->getJson('/api/v1/donor/requests')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.request_id', $requestId);
+    }
+
     private function createNakes(string $verificationStatus): User
     {
         $nakes = User::factory()->create(['role' => 'nakes']);

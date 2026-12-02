@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Jobs\SendRequestDonorWave;
 use App\Models\BloodRequest;
 use App\Models\DonorProfile;
 use App\Models\RequestDonor;
@@ -67,7 +66,7 @@ class RequestWorkflow
             return $record->refresh();
         });
 
-        SendRequestDonorWave::dispatch($bloodRequest->id, 0);
+        app(DonorMatchingService::class)->dispatchInitialWave($bloodRequest);
 
         return $record;
     }
@@ -207,7 +206,7 @@ class RequestWorkflow
         });
 
         if ($record->status === 'cancelled') {
-            SendRequestDonorWave::dispatch($bloodRequest->id, 0);
+            app(DonorMatchingService::class)->dispatchInitialWave($bloodRequest);
         }
 
         return $record;
@@ -254,7 +253,7 @@ class RequestWorkflow
         });
 
         if (! $record) {
-            SendRequestDonorWave::dispatch($bloodRequest->id, 0);
+            app(DonorMatchingService::class)->dispatchInitialWave($bloodRequest);
         }
 
         return $record;
@@ -338,7 +337,10 @@ class RequestWorkflow
 
                     if ($requestId !== null) {
                         $expiredCount++;
-                        SendRequestDonorWave::dispatch($requestId, 0);
+                        $expiredRequest = BloodRequest::query()->find($requestId);
+                        if ($expiredRequest) {
+                            app(DonorMatchingService::class)->dispatchInitialWave($expiredRequest);
+                        }
                     }
                 }
             });

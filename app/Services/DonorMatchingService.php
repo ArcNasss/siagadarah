@@ -9,20 +9,136 @@ use App\Models\DonorProfile;
 use App\Models\RequestDonor;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class DonorMatchingService
 {
     public function __construct(private NotificationSender $notificationSender) {}
 
-    public function sendWave(int $requestId, int $waveIndex): void
+    public function dispatchInitialWave(BloodRequest $bloodRequest): int
+    {
+        $radii = config('donor.matching_radius_waves_km', []);
+        if ($radii === []) {
+            return 0;
+        }
+
+        $invitedCount = 0;
+
+        foreach (array_keys($radii) as $waveIndex) {
+            $invitedCount += $this->sendWave($bloodRequest->id, $waveIndex, scheduleNext: false);
+
+            $hasInvitations = RequestDonor::query()
+                ->where('request_id', $bloodRequest->id)
+                ->exists();
+
+            if ($hasInvitations) {
+                $nextWaveIndex = $waveIndex + 1;
+                if (array_key_exists($nextWaveIndex, $radii)) {
+                    $this->scheduleWave($bloodRequest->id, $nextWaveIndex);
+                }
+
+                break;
+            }
+        }
+
+        return $invitedCount;
+    }
+
+    public function dispatchDueWaves(): int
+    {
+        $radii = config('donor.matching_radius_waves_km', []);
+        if ($radii === []) {
+            return 0;
+        }
+
+        $delayMinutes = max(1, (int) config('donor.wave_delay_minutes', 2));
+        $maxWaveIndex = count($radii) - 1;
+        $invitedCount = 0;
+
+        $activeRequests = BloodRequest::query()
+            ->where('status', 'active')
+            ->whereRaw('reserved_units + arrived_units < requested_units')
+            ->withMax('requestDonors', 'wave_number')
+            ->get();
+
+        foreach ($activeRequests as $bloodRequest) {
+            $elapsedMinutes = $bloodRequest->created_at?->diffInMinutes(now()) ?? 0;
+            $dueWaveIndex = min($maxWaveIndex, intdiv($elapsedMinutes, $delayMinutes));
+            $highestWaveSent = (int) ($bloodRequest->request_donors_max_wave_number ?? 0);
+
+            for ($waveIndex = $highestWaveSent; $waveIndex <= $dueWaveIndex; $waveIndex++) {
+                $invitedCount += $this->sendWave($bloodRequest->id, $waveIndex, scheduleNext: false);
+            }
+        }
+
+        return $invitedCount;
+    }
+
+    public function matchDonorToActiveRequests(DonorProfile $profile): int
+    {
+        $profile->loadMissing('user');
+        if (! $this->isProfileEligible($profile)) {
+            return 0;
+        }
+
+        $radii = config('donor.matching_radius_waves_km', []);
+        if ($radii === []) {
+            return 0;
+        }
+
+        $delayMinutes = max(1, (int) config('donor.wave_delay_minutes', 2));
+        $maxWaveIndex = count($radii) - 1;
+        $invitedCount = 0;
+
+        $activeRequests = BloodRequest::query()
+            ->where('status', 'active')
+            ->where('blood_type', $profile->blood_type)
+            ->where('rhesus', $profile->rhesus)
+            ->whereRaw('reserved_units + arrived_units < requested_units')
+            ->whereDoesntHave('requestDonors', fn (Builder $query) => $query->where('donor_id', $profile->user_id))
+            ->withMax('requestDonors', 'wave_number')
+            ->get();
+
+        foreach ($activeRequests as $bloodRequest) {
+            $elapsedMinutes = $bloodRequest->created_at?->diffInMinutes(now()) ?? 0;
+            $dueWaveIndex = min($maxWaveIndex, intdiv($elapsedMinutes, $delayMinutes));
+            $highestWaveIndexSent = max(0, (int) ($bloodRequest->request_donors_max_wave_number ?? 1) - 1);
+            $effectiveWaveIndex = $bloodRequest->request_donors_max_wave_number === null
+                ? $maxWaveIndex
+                : max($dueWaveIndex, $highestWaveIndexSent);
+            $radius = (float) $radii[$effectiveWaveIndex];
+
+            $distance = $this->distanceInKilometers(
+                (float) $bloodRequest->latitude,
+                (float) $bloodRequest->longitude,
+                (float) $profile->latitude,
+                (float) $profile->longitude,
+            );
+
+            if ($distance > $radius) {
+                continue;
+            }
+
+            $invited = $this->inviteCandidates(
+                $bloodRequest->id,
+                $effectiveWaveIndex,
+                collect([['profile' => $profile, 'distance' => $distance]]),
+            );
+            $invitedCount += count($invited);
+        }
+
+        return $invitedCount;
+    }
+
+    public function sendWave(int $requestId, int $waveIndex, bool $scheduleNext = true): int
     {
         $request = BloodRequest::query()->find($requestId);
         $radii = config('donor.matching_radius_waves_km', []);
         $radius = $radii[$waveIndex] ?? null;
 
         if (! $request || $request->status !== 'active' || $radius === null) {
-            return;
+            return 0;
         }
 
         $latitudeDelta = (float) $radius / 111.045;
@@ -80,6 +196,58 @@ class DonorMatchingService
             ->sortBy('distance')
             ->take((int) config('donor.donors_per_wave', 50));
 
+        $recipientIds = $this->inviteCandidates($requestId, $waveIndex, $candidates);
+
+        if ($scheduleNext) {
+            $nextWaveIndex = $waveIndex + 1;
+
+            if (array_key_exists($nextWaveIndex, $radii)) {
+                $this->scheduleWave($request->id, $nextWaveIndex);
+            }
+        }
+
+        return count($recipientIds);
+    }
+
+    private function scheduleWave(int $requestId, int $waveIndex): void
+    {
+        SendRequestDonorWave::dispatch($requestId, $waveIndex)
+            ->delay(now()->addMinutes((int) config('donor.wave_delay_minutes', 2)));
+    }
+
+    private function isProfileEligible(DonorProfile $profile): bool
+    {
+        if (
+            ! $profile->blood_type
+            || ! $profile->rhesus
+            || $profile->latitude === null
+            || $profile->longitude === null
+            || ! $profile->is_available
+        ) {
+            return false;
+        }
+
+        if ($profile->cooldown_until?->isFuture()) {
+            return false;
+        }
+
+        $user = $profile->user;
+        if (! $user || $user->role !== 'user' || ! $user->is_active) {
+            return false;
+        }
+
+        return ! RequestDonor::query()
+            ->where('donor_id', $profile->user_id)
+            ->where('status', 'otw')
+            ->exists();
+    }
+
+    /**
+     * @param  Collection<int, array{profile: DonorProfile, distance: float}>  $candidates
+     * @return array<int, int>
+     */
+    private function inviteCandidates(int $requestId, int $waveIndex, Collection $candidates): array
+    {
         $recipientIds = DB::transaction(function () use ($candidates, $requestId, $waveIndex): array {
             $lockedRequest = BloodRequest::query()
                 ->whereKey($requestId)
@@ -164,12 +332,7 @@ class DonorMatchingService
             }
         }
 
-        $nextWaveIndex = $waveIndex + 1;
-
-        if (array_key_exists($nextWaveIndex, $radii)) {
-            SendRequestDonorWave::dispatch($request->id, $nextWaveIndex)
-                ->delay(now()->addMinutes((int) config('donor.wave_delay_minutes', 2)));
-        }
+        return $recipientIds;
     }
 
     private function distanceInKilometers(float $latitudeA, float $longitudeA, float $latitudeB, float $longitudeB): float
