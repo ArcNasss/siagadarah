@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
 
@@ -25,7 +26,8 @@ class RegisterRequest extends FormRequest
     {
         return [
             'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
+            'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')],
+            'phone' => ['nullable', 'required_if:role,user', 'regex:/^08\d{8,11}$/', Rule::unique('users', 'phone')],
             'password' => ['required', 'confirmed', Password::defaults()],
             'role' => ['required', Rule::in(['user', 'nakes'])],
             'device_name' => ['sometimes', 'string', 'max:100'],
@@ -37,5 +39,23 @@ class RegisterRequest extends FormRequest
                 'max:5120',
             ],
         ];
+    }
+
+    protected function prepareForValidation(): void
+    {
+        if (is_string($this->input('email'))) {
+            $this->merge(['email' => Str::lower(trim($this->input('email')))]);
+        }
+
+        if (! is_string($this->input('phone'))) {
+            return;
+        }
+
+        $phone = preg_replace('/\D+/', '', $this->input('phone'));
+        if (Str::startsWith($phone, '62')) {
+            $phone = '0'.substr($phone, 2);
+        }
+
+        $this->merge(['phone' => $phone]);
     }
 }

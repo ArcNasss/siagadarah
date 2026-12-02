@@ -37,6 +37,7 @@ class DonorMatchingService
         $profiles = DonorProfile::query()
             ->where('blood_type', $request->blood_type)
             ->where('rhesus', $request->rhesus)
+            ->where('is_available', true)
             ->whereBetween('latitude', [
                 max(-90, (float) $request->latitude - $latitudeDelta),
                 min(90, (float) $request->latitude + $latitudeDelta),
@@ -79,7 +80,7 @@ class DonorMatchingService
             ->sortBy('distance')
             ->take((int) config('donor.donors_per_wave', 50));
 
-        $recipientIds = DB::transaction(function () use ($candidates, $requestId): array {
+        $recipientIds = DB::transaction(function () use ($candidates, $requestId, $waveIndex): array {
             $lockedRequest = BloodRequest::query()
                 ->whereKey($requestId)
                 ->lockForUpdate()
@@ -95,6 +96,7 @@ class DonorMatchingService
                 $profile = $candidate['profile'];
                 $profileIsAvailable = DonorProfile::query()
                     ->whereKey($profile->id)
+                    ->where('is_available', true)
                     ->where(function (Builder $query) {
                         $query->whereNull('cooldown_until')
                             ->orWhere('cooldown_until', '<=', now());
@@ -122,6 +124,11 @@ class DonorMatchingService
                     'donor_id' => $profile->user_id,
                     'status' => 'sent',
                     'sent_at' => $sentAt,
+                    'wave_number' => $waveIndex + 1,
+                    'distance_km' => round($candidate['distance'], 2),
+                    'response_deadline' => $sentAt->copy()->addMinutes(
+                        (int) config('donor.response_window_minutes', 15),
+                    ),
                     'created_at' => $sentAt,
                     'updated_at' => $sentAt,
                 ]);

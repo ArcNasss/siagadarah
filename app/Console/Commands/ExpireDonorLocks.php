@@ -14,8 +14,9 @@ class ExpireDonorLocks extends Command
     public function handle(RequestWorkflow $workflow): int
     {
         $expiredCount = $workflow->expireOtwLocks();
+        $expiredInvitations = $workflow->expireInvitations();
 
-        $this->info("Expired {$expiredCount} donor lock(s).");
+        $this->info("Expired {$expiredCount} OTW lock(s) and {$expiredInvitations} invitation(s).");
 
         return self::SUCCESS;
     }

@@ -21,7 +21,7 @@ class DonorRequestController extends Controller
             ->where('donor_id', $request->user()->id)
             ->whereIn('status', ['sent', 'opened', 'otw'])
             ->whereHas('bloodRequest', fn ($query) => $query->where('status', 'active'))
-            ->with('bloodRequest')
+            ->with('bloodRequest.nakes')
             ->latest('sent_at')
             ->paginate(20);
 
@@ -35,7 +35,7 @@ class DonorRequestController extends Controller
         $record = RequestDonor::query()
             ->where('request_id', $bloodRequest->id)
             ->where('donor_id', auth()->id())
-            ->with('bloodRequest')
+            ->with('bloodRequest.nakes')
             ->firstOrFail();
 
         return RequestDonorResource::make($record);
@@ -46,7 +46,7 @@ class DonorRequestController extends Controller
         Gate::authorize('view', $bloodRequest);
 
         return RequestDonorResource::make(
-            $workflow->markOpened($bloodRequest, auth()->user())->load('bloodRequest'),
+            $workflow->markOpened($bloodRequest, auth()->user())->load('bloodRequest.nakes'),
         );
     }
 
@@ -55,7 +55,7 @@ class DonorRequestController extends Controller
         Gate::authorize('view', $bloodRequest);
 
         return RequestDonorResource::make(
-            $workflow->decline($bloodRequest, auth()->user())->load('bloodRequest'),
+            $workflow->decline($bloodRequest, auth()->user())->load('bloodRequest.nakes'),
         );
     }
 
@@ -64,7 +64,18 @@ class DonorRequestController extends Controller
         Gate::authorize('view', $bloodRequest);
 
         return RequestDonorResource::make(
-            $workflow->reserveOtw($bloodRequest, auth()->user())->load('bloodRequest'),
+            $workflow->reserveOtw($bloodRequest, auth()->user())->load('bloodRequest.nakes'),
+        );
+    }
+
+    public function cancel(BloodRequest $bloodRequest, Request $request, RequestWorkflow $workflow): RequestDonorResource
+    {
+        Gate::authorize('view', $bloodRequest);
+        $validated = $request->validate(['reason' => ['nullable', 'string', 'max:255']]);
+
+        return RequestDonorResource::make(
+            $workflow->cancelByDonor($bloodRequest, $request->user(), $validated['reason'] ?? '')
+                ->load('bloodRequest.nakes'),
         );
     }
 
@@ -101,10 +112,9 @@ class DonorRequestController extends Controller
     {
         $records = RequestDonor::query()
             ->where('donor_id', $request->user()->id)
-            ->where('status', 'arrived')
-            ->with('bloodRequest')
-            ->latest('arrived_at')
-            ->paginate(20);
+            ->with('bloodRequest.nakes')
+            ->latest('sent_at')
+            ->paginate(min(max($request->integer('per_page', 20), 1), 100));
         $cooldownUntil = $request->user()->donorProfile?->cooldown_until;
 
         return RequestDonorResource::collection($records)->additional([

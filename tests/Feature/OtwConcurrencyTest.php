@@ -51,6 +51,9 @@ class OtwConcurrencyTest extends TestCase
                 'status' => 'opened',
                 'sent_at' => now(),
                 'opened_at' => now(),
+                'screening_result' => 'passed',
+                'screening_version' => config('donor.screening.version'),
+                'screened_at' => now(),
             ]);
         }
 

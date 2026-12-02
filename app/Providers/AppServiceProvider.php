@@ -34,9 +34,9 @@ class AppServiceProvider extends ServiceProvider
         Gate::policy(RequestDonor::class, RequestDonorPolicy::class);
 
         RateLimiter::for('login', function (Request $request) {
-            $email = Str::lower($request->string('email')->toString());
+            $identifier = Str::lower($request->string('identifier', $request->string('email')->toString())->toString());
 
-            return Limit::perMinute(5)->by($email.'|'.$request->ip());
+            return Limit::perMinute(5)->by($identifier.'|'.$request->ip());
         });
 
         RateLimiter::for('otw', function (Request $request) {

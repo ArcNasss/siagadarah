@@ -18,6 +18,8 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
+        $this->call(DistrictSeeder::class);
+
         $seedPassword = Str::password(32);
         $newAccounts = [];
         $createAccount = function (string $name, string $email, string $role) use ($seedPassword, &$newAccounts): User {
@@ -53,17 +55,18 @@ class DatabaseSeeder extends Seeder
         }
 
         foreach ([
-            ['Donor Demo 1', 'donor1@example.test', 'O', 'negative', -6.2000, 106.8167],
-            ['Donor Demo 2', 'donor2@example.test', 'A', 'positive', -6.2100, 106.8200],
-            ['Donor Demo 3', 'donor3@example.test', 'B', 'positive', -6.2200, 106.8300],
-        ] as [$name, $email, $bloodType, $rhesus, $latitude, $longitude]) {
+            ['Donor Demo 1', 'donor1@example.test', '081200000001', 'O', 'negative', -6.2000, 106.8167],
+            ['Donor Demo 2', 'donor2@example.test', '081200000002', 'A', 'positive', -6.2100, 106.8200],
+            ['Donor Demo 3', 'donor3@example.test', '081200000003', 'B', 'positive', -6.2200, 106.8300],
+        ] as [$name, $email, $phone, $bloodType, $rhesus, $latitude, $longitude]) {
             $donor = $createAccount($name, $email, 'user');
+            $donor->update(['phone' => $phone]);
             DonorProfile::query()->firstOrCreate(
                 ['user_id' => $donor->id],
                 [
                     'blood_type' => $bloodType,
                     'rhesus' => $rhesus,
-                    'phone' => '0800000000',
+                    'phone' => $phone,
                     'latitude' => $latitude,
                     'longitude' => $longitude,
                     'location_text' => 'Jakarta (data contoh)',

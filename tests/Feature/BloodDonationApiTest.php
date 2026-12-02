@@ -3,12 +3,14 @@
 namespace Tests\Feature;
 
 use App\Models\BloodRequest;
+use App\Models\District;
 use App\Models\DonorProfile;
 use App\Models\NakesProfile;
 use App\Models\User;
 use App\Services\DonorMatchingService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
@@ -37,6 +39,13 @@ class BloodDonationApiTest extends TestCase
             'sent_at' => now(),
             'opened_at' => now(),
         ]);
+        foreach ([$firstInvitation, $secondInvitation] as $invitation) {
+            $invitation->update([
+                'screening_result' => 'passed',
+                'screening_version' => config('donor.screening.version'),
+                'screened_at' => now(),
+            ]);
+        }
 
         Sanctum::actingAs($firstDonor, ['role:user']);
         $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/otw")
@@ -74,6 +83,7 @@ class BloodDonationApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.status', 'opened')
             ->assertJsonMissingPath('data.request.patient_name');
+        $this->completeScreening($bloodRequest, $donor);
         $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/otw")
             ->assertOk()
             ->assertJsonPath('data.status', 'otw');
@@ -189,11 +199,25 @@ class BloodDonationApiTest extends TestCase
             'rhesus' => 'negative',
             'requested_units' => 2,
             'urgency' => 'urgent',
+            'component' => 'PRC',
+            'stock_remaining' => 3,
+            'hospital_name' => 'RS Contoh',
+            'hospital_phone' => '0221234567',
             'hospital_location_text' => 'RS contoh',
             'latitude' => -6.2,
             'longitude' => 106.8,
         ])->assertCreated()
-            ->assertJsonPath('data.status', 'active');
+            ->assertJsonPath('data.status', 'active')
+            ->assertJsonPath('data.stock_remaining', 3)
+            ->assertJsonPath('data.hospital_name', 'RS Contoh')
+            ->assertJsonPath('data.hospital_phone', '0221234567');
+
+        $this->assertDatabaseHas('blood_requests', [
+            'nakes_id' => $nakes->id,
+            'stock_remaining' => 3,
+            'hospital_name' => 'RS Contoh',
+            'hospital_phone' => '0221234567',
+        ]);
     }
 
     public function test_expired_otw_lock_releases_reserved_quota(): void
@@ -211,6 +235,7 @@ class BloodDonationApiTest extends TestCase
         ]);
 
         Sanctum::actingAs($donor, ['role:user']);
+        $this->completeScreening($bloodRequest, $donor);
         $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/otw")->assertOk();
 
         $this->travel(2)->minutes();
@@ -288,6 +313,7 @@ class BloodDonationApiTest extends TestCase
         ]);
 
         Sanctum::actingAs($donor, ['role:user']);
+        $this->completeScreening($bloodRequest, $donor);
         $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/otw")->assertOk();
 
         Sanctum::actingAs($nakes, ['role:nakes']);
@@ -305,6 +331,197 @@ class BloodDonationApiTest extends TestCase
             'donor_id' => $donor->id,
             'status' => 'cancelled',
         ]);
+    }
+
+    public function test_donor_can_register_and_log_in_with_email_while_phone_remains_contact_data(): void
+    {
+        $this->getJson('/api/v1/auth/phone-available?phone=081234567890')
+            ->assertOk()
+            ->assertJsonPath('available', true);
+
+        $this->postJson('/api/v1/auth/register', [
+            'name' => 'Donor Baru',
+            'email' => 'donor.baru@example.test',
+            'phone' => '081234567890',
+            'password' => 'password1234',
+            'password_confirmation' => 'password1234',
+            'role' => 'user',
+        ])->assertCreated()
+            ->assertJsonPath('data.email', 'donor.baru@example.test')
+            ->assertJsonPath('data.phone', '081234567890')
+            ->assertJsonPath('data.donor_profile.onboarding_step', 'profile');
+
+        $this->getJson('/api/v1/auth/phone-available?phone=081234567890')
+            ->assertOk()
+            ->assertJsonPath('available', false);
+
+        $this->postJson('/api/v1/auth/login', [
+            'email' => '  DONOR.BARU@EXAMPLE.TEST ',
+            'password' => 'password1234',
+            'role' => 'user',
+        ])->assertOk()
+            ->assertJsonPath('data.email', 'donor.baru@example.test')
+            ->assertJsonStructure(['token']);
+
+        $this->postJson('/api/v1/auth/login', [
+            'identifier' => '081234567890',
+            'password' => 'password1234',
+            'role' => 'user',
+        ])->assertUnprocessable();
+
+        $this->assertDatabaseHas('users', [
+            'email' => 'donor.baru@example.test',
+            'phone' => '081234567890',
+            'role' => 'user',
+        ]);
+    }
+
+    public function test_donor_profile_can_be_completed_in_multiple_requests_using_a_real_district(): void
+    {
+        $donor = $this->createDonor();
+        $district = District::query()->create([
+            'name' => 'Coblong',
+            'city' => 'Kota Bandung',
+            'latitude' => -6.888,
+            'longitude' => 107.617,
+        ]);
+
+        Sanctum::actingAs($donor, ['role:user']);
+        $response = $this->putJson('/api/v1/donor/profile', [
+            'name' => 'Nama Donor Diperbarui',
+            'gender' => 'P',
+            'weight_kg' => 56,
+            'district_id' => $district->id,
+            'is_available' => false,
+        ])->assertOk()
+            ->assertJsonPath('data.gender', 'P')
+            ->assertJsonPath('data.district.name', 'Coblong')
+            ->assertJsonPath('data.is_available', false);
+        $this->assertEquals(56.0, (float) $response->json('data.weight_kg'));
+
+        $this->putJson('/api/v1/donor/onboarding', ['step' => 'notif'])
+            ->assertOk()
+            ->assertJsonPath('data.onboarding_step', 'notif');
+        $this->putJson('/api/v1/donor/onboarding', [
+            'step' => 'finish',
+            'notif_permission' => 'later',
+        ])->assertOk()
+            ->assertJsonPath('data.onboarding_step', 'done')
+            ->assertJsonPath('data.notif_permission', 'later');
+
+        $this->assertDatabaseHas('donor_profiles', [
+            'user_id' => $donor->id,
+            'blood_type' => 'O',
+            'rhesus' => 'negative',
+            'gender' => 'P',
+            'district_id' => $district->id,
+            'is_available' => false,
+            'latitude' => -6.888,
+            'longitude' => 107.617,
+        ]);
+        $this->assertDatabaseHas('users', ['id' => $donor->id, 'name' => 'Nama Donor Diperbarui']);
+    }
+
+    public function test_screening_is_scored_server_side_and_only_the_result_is_persisted(): void
+    {
+        $donor = $this->createDonor();
+        $bloodRequest = $this->createBloodRequest($this->createNakes('approved'));
+        $bloodRequest->requestDonors()->create([
+            'donor_id' => $donor->id,
+            'status' => 'opened',
+            'sent_at' => now(),
+            'opened_at' => now(),
+        ]);
+
+        Sanctum::actingAs($donor, ['role:user']);
+        $questions = $this->getJson('/api/v1/donor/screening-questions')
+            ->assertOk()
+            ->assertJsonPath('version', config('donor.screening.version'))
+            ->json('data');
+        $answers = collect($questions)->map(fn (array $question): array => [
+            'question_id' => $question['id'],
+            'answer' => $question['id'] === 'sehat',
+        ])->all();
+
+        $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/screening", [
+            'answers' => $answers,
+            'timed_out' => false,
+        ])->assertOk()
+            ->assertJsonPath('data.screening_result', 'passed')
+            ->assertJsonPath('data.screening_version', config('donor.screening.version'));
+
+        $this->assertDatabaseHas('request_donors', [
+            'request_id' => $bloodRequest->id,
+            'donor_id' => $donor->id,
+            'screening_result' => 'passed',
+        ]);
+        $this->assertNotNull($donor->requestDonors()->firstOrFail()->refresh()->screened_at);
+    }
+
+    public function test_failed_or_missing_screening_cannot_reserve_quota(): void
+    {
+        $donor = $this->createDonor();
+        $bloodRequest = $this->createBloodRequest($this->createNakes('approved'));
+        $bloodRequest->requestDonors()->create([
+            'donor_id' => $donor->id,
+            'status' => 'opened',
+            'sent_at' => now(),
+            'opened_at' => now(),
+        ]);
+
+        Sanctum::actingAs($donor, ['role:user']);
+        $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/otw")
+            ->assertConflict()
+            ->assertJsonPath('message', 'Praskrining harus lolos sebelum Anda dapat menekan OTW.');
+
+        $questions = $this->getJson('/api/v1/donor/screening-questions')->json('data');
+        $answers = collect($questions)->map(fn (array $question): array => [
+            'question_id' => $question['id'],
+            'answer' => $question['id'] === 'sehat',
+        ])->all();
+        $answers[0]['answer'] = false;
+
+        $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/screening", [
+            'answers' => $answers,
+            'timed_out' => false,
+        ])->assertOk()
+            ->assertJsonPath('data.screening_result', 'failed');
+        $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/otw")->assertConflict();
+
+        $this->assertDatabaseHas('blood_requests', ['id' => $bloodRequest->id, 'reserved_units' => 0]);
+    }
+
+    public function test_nakes_cannot_access_donor_profile_or_screening_endpoints(): void
+    {
+        Sanctum::actingAs($this->createNakes('approved'), ['role:nakes']);
+
+        $this->getJson('/api/v1/donor/profile')->assertForbidden();
+        $this->getJson('/api/v1/donor/screening-questions')->assertForbidden();
+    }
+
+    public function test_nakes_identifier_and_admin_email_login_remain_supported(): void
+    {
+        $nakes = $this->createNakes('pending');
+        $nakes->update(['password' => Hash::make('password1234')]);
+        $admin = User::factory()->create([
+            'role' => 'admin',
+            'email' => 'admin.login@example.test',
+            'password' => Hash::make('password1234'),
+        ]);
+
+        $this->postJson('/api/v1/auth/login', [
+            'identifier' => strtoupper($nakes->email),
+            'password' => 'password1234',
+            'role' => 'nakes',
+        ])->assertOk()
+            ->assertJsonPath('data.role', 'nakes');
+
+        $this->postJson('/api/v1/auth/login', [
+            'email' => $admin->email,
+            'password' => 'password1234',
+            'role' => 'admin',
+        ])->assertOk()
+            ->assertJsonPath('data.role', 'admin');
     }
 
     private function createNakes(string $verificationStatus): User
@@ -330,6 +547,21 @@ class BloodDonationApiTest extends TestCase
         ]);
 
         return $donor;
+    }
+
+    private function completeScreening(BloodRequest $bloodRequest, User $donor): void
+    {
+        Sanctum::actingAs($donor, ['role:user']);
+        $questions = $this->getJson('/api/v1/donor/screening-questions')->json('data');
+        $answers = collect($questions)->map(fn (array $question): array => [
+            'question_id' => $question['id'],
+            'answer' => $question['id'] === 'sehat',
+        ])->all();
+
+        $this->postJson("/api/v1/donor/requests/{$bloodRequest->id}/screening", [
+            'answers' => $answers,
+            'timed_out' => false,
+        ])->assertOk()->assertJsonPath('data.screening_result', 'passed');
     }
 
     /**

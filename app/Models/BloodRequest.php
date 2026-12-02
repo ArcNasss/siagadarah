@@ -15,11 +15,15 @@ class BloodRequest extends Model
         'nakes_id',
         'blood_type',
         'rhesus',
+        'component',
         'requested_units',
         'reserved_units',
         'arrived_units',
+        'stock_remaining',
         'urgency',
         'hospital_location_text',
+        'hospital_name',
+        'hospital_phone',
         'latitude',
         'longitude',
         'status',
@@ -30,6 +34,7 @@ class BloodRequest extends Model
         return [
             'latitude' => 'decimal:7',
             'longitude' => 'decimal:7',
+            'stock_remaining' => 'integer',
         ];
     }
 

@@ -18,8 +18,10 @@ class UserResource extends JsonResource
             'id' => $this->id,
             'name' => $this->name,
             'email' => $this->email,
+            'phone' => $this->phone,
             'role' => $this->role,
             'is_active' => $this->is_active,
+            'created_at' => $this->created_at,
             'donor_profile' => $this->whenLoaded(
                 'donorProfile',
                 fn () => $this->donorProfile ? DonorProfileResource::make($this->donorProfile) : null,

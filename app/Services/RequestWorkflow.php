@@ -6,7 +6,9 @@ use App\Jobs\SendRequestDonorWave;
 use App\Models\BloodRequest;
 use App\Models\DonorProfile;
 use App\Models\RequestDonor;
+use App\Models\TrustEvent;
 use App\Models\User;
+use App\Models\UserNotification;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -23,6 +25,12 @@ class RequestWorkflow
 
             if ($request->status !== 'active') {
                 abort(409, 'Permintaan tidak lagi aktif.');
+            }
+
+            if ($record->response_deadline?->isPast()) {
+                $record->update(['status' => 'expired']);
+
+                return $record->refresh();
             }
 
             if ($record->status === 'sent') {
@@ -44,6 +52,12 @@ class RequestWorkflow
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            if ($record->response_deadline?->isPast() && in_array($record->status, ['sent', 'opened'], true)) {
+                $record->update(['status' => 'expired']);
+
+                return $record->refresh();
+            }
+
             if ($request->status !== 'active' || ! in_array($record->status, ['sent', 'opened'], true)) {
                 abort(409, 'Undangan tidak dapat ditolak pada status saat ini.');
             }
@@ -58,6 +72,41 @@ class RequestWorkflow
         return $record;
     }
 
+    /**
+     * @param  array<int, array{question_id: string, answer: bool}>  $answers
+     */
+    public function submitScreening(
+        BloodRequest $bloodRequest,
+        User $donor,
+        array $answers,
+        bool $timedOut,
+        DonorScreeningService $screening,
+    ): RequestDonor {
+        return DB::transaction(function () use ($bloodRequest, $donor, $answers, $timedOut, $screening): RequestDonor {
+            $request = BloodRequest::query()->whereKey($bloodRequest->id)->lockForUpdate()->firstOrFail();
+            $record = $request->requestDonors()
+                ->where('donor_id', $donor->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($request->status !== 'active' || $record->status !== 'opened') {
+                abort(409, 'Praskrining hanya dapat dilakukan pada undangan yang sudah dibuka.');
+            }
+
+            if ($record->screened_at !== null) {
+                abort(409, 'Praskrining untuk tawaran ini sudah diselesaikan.');
+            }
+
+            $record->update([
+                'screening_result' => $screening->passes($donor, $answers, $timedOut) ? 'passed' : 'failed',
+                'screening_version' => config('donor.screening.version'),
+                'screened_at' => now(),
+            ]);
+
+            return $record->refresh();
+        });
+    }
+
     public function reserveOtw(BloodRequest $bloodRequest, User $donor): RequestDonor
     {
         return DB::transaction(function () use ($bloodRequest, $donor): RequestDonor {
@@ -69,6 +118,18 @@ class RequestWorkflow
 
             if ($request->status !== 'active' || $record->status !== 'opened') {
                 abort(409, 'Permintaan atau undangan tidak dapat diproses pada status saat ini.');
+            }
+
+            if ($record->response_deadline?->isPast()) {
+                abort(409, 'Masa berlaku tawaran sudah habis.');
+            }
+
+            if (
+                $record->screening_result !== 'passed'
+                || $record->screening_version !== config('donor.screening.version')
+                || $record->screened_at === null
+            ) {
+                abort(409, 'Praskrining harus lolos sebelum Anda dapat menekan OTW.');
             }
 
             if ($request->reserved_units + $request->arrived_units >= $request->requested_units) {
@@ -112,6 +173,44 @@ class RequestWorkflow
 
             return $record->refresh();
         });
+    }
+
+    public function cancelByDonor(BloodRequest $bloodRequest, User $donor, string $reason = ''): RequestDonor
+    {
+        $record = DB::transaction(function () use ($bloodRequest, $donor, $reason): RequestDonor {
+            $request = BloodRequest::query()->whereKey($bloodRequest->id)->lockForUpdate()->firstOrFail();
+            $record = $request->requestDonors()
+                ->where('donor_id', $donor->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($record->status !== 'otw' || $request->status !== 'active') {
+                abort(409, 'Tiket tidak dapat dibatalkan pada status saat ini.');
+            }
+
+            if ($record->expires_at?->isPast()) {
+                $this->markNoShow($request, $record);
+
+                return $record->refresh();
+            }
+
+            $record->update([
+                'status' => 'cancelled',
+                'cancelled_by' => 'donor',
+                'cancellation_reason' => $reason === '' ? null : $reason,
+                'arrival_code' => null,
+                'arrival_code_hash' => null,
+            ]);
+            $request->decrement('reserved_units');
+
+            return $record->refresh();
+        });
+
+        if ($record->status === 'cancelled') {
+            SendRequestDonorWave::dispatch($bloodRequest->id, 0);
+        }
+
+        return $record;
     }
 
     public function confirmArrival(BloodRequest $bloodRequest, string $code): ?RequestDonor
@@ -190,6 +289,7 @@ class RequestWorkflow
                 ->whereIn('status', ['sent', 'opened', 'otw'])
                 ->update([
                     'status' => 'cancelled',
+                    'cancelled_by' => 'nakes',
                     'arrival_code' => null,
                     'arrival_code_hash' => null,
                     'updated_at' => now(),
@@ -246,6 +346,53 @@ class RequestWorkflow
         return $expiredCount;
     }
 
+    public function expireInvitations(): int
+    {
+        $expiredCount = 0;
+
+        RequestDonor::query()
+            ->whereIn('status', ['sent', 'opened'])
+            ->whereNotNull('response_deadline')
+            ->where('response_deadline', '<=', now())
+            ->chunkById(200, function ($candidates) use (&$expiredCount): void {
+                foreach ($candidates as $candidate) {
+                    $expired = DB::transaction(function () use ($candidate): bool {
+                        $request = BloodRequest::query()
+                            ->whereKey($candidate->request_id)
+                            ->lockForUpdate()
+                            ->first();
+
+                        if (! $request) {
+                            return false;
+                        }
+
+                        $record = $request->requestDonors()
+                            ->whereKey($candidate->id)
+                            ->lockForUpdate()
+                            ->first();
+
+                        if (
+                            ! $record
+                            || ! in_array($record->status, ['sent', 'opened'], true)
+                            || $record->response_deadline?->isFuture()
+                        ) {
+                            return false;
+                        }
+
+                        $record->update(['status' => 'expired']);
+
+                        return true;
+                    });
+
+                    if ($expired) {
+                        $expiredCount++;
+                    }
+                }
+            });
+
+        return $expiredCount;
+    }
+
     private function markNoShow(BloodRequest $request, RequestDonor $record): void
     {
         $record->update([
@@ -255,5 +402,30 @@ class RequestWorkflow
         ]);
         $request->reserved_units--;
         $request->save();
+
+        $profile = DonorProfile::query()
+            ->where('user_id', $record->donor_id)
+            ->lockForUpdate()
+            ->firstOrFail();
+        $penalty = (int) config('donor.no_show_penalty', 15);
+        $previousScore = $profile->trust_score;
+        $profile->trust_score = max(0, $previousScore - $penalty);
+        $profile->save();
+
+        TrustEvent::query()->create([
+            'donor_id' => $record->donor_id,
+            'request_id' => $request->id,
+            'delta' => $profile->trust_score - $previousScore,
+            'reason' => 'no_show',
+            'note' => 'Tidak hadir pada tiket SD'.$record->id,
+        ]);
+
+        UserNotification::query()->create([
+            'user_id' => $record->donor_id,
+            'type' => 'score',
+            'title' => 'Trust Score diperbarui',
+            'body' => 'Kamu tercatat tidak hadir setelah mengunci jadwal. Batalkan tiket jika berhalangan.',
+            'payload' => ['ticketId' => $request->id],
+        ]);
     }
 }

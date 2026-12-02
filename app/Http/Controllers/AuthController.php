@@ -3,8 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\LoginRequest;
+use App\Http\Requests\PhoneAvailabilityRequest;
 use App\Http\Requests\RegisterRequest;
 use App\Http\Resources\UserResource;
+use App\Models\DonorProfile;
 use App\Models\NakesProfile;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
@@ -22,12 +24,21 @@ class AuthController extends Controller
         $user = DB::transaction(function () use ($validated, $strPath): User {
             $user = User::create([
                 'name' => $validated['name'],
-                'email' => $validated['email'],
+                'email' => $validated['email'] ?? null,
+                'phone' => $validated['phone'] ?? null,
                 'password' => $validated['password'],
                 'role' => $validated['role'],
             ]);
 
-            if ($user->role === 'nakes') {
+            if ($user->role === 'user') {
+                DonorProfile::create([
+                    'user_id' => $user->id,
+                    'phone' => $user->phone,
+                    'is_available' => true,
+                    'onboarding_step' => 'profile',
+                    'trust_score' => 100,
+                ]);
+            } else {
                 NakesProfile::create([
                     'user_id' => $user->id,
                     'str_path' => $strPath,
@@ -44,7 +55,7 @@ class AuthController extends Controller
         )->plainTextToken;
 
         return response()->json([
-            'data' => UserResource::make($user->load(['donorProfile', 'nakesProfile'])),
+            'data' => UserResource::make($user->load(['donorProfile.district', 'nakesProfile'])),
             'token' => $token,
         ], 201);
     }
@@ -52,10 +63,15 @@ class AuthController extends Controller
     public function login(LoginRequest $request): JsonResponse
     {
         $validated = $request->validated();
-        $user = User::query()->where('email', $validated['email'])->first();
+        $identifier = $validated['identifier'] ?? $validated['email'];
+        $user = User::query()->where('email', $identifier)->first();
 
         if (! $user || ! Hash::check($validated['password'], $user->password)) {
             return response()->json(['message' => 'Email atau password tidak valid.'], 401);
+        }
+
+        if (isset($validated['role']) && $user->role !== $validated['role']) {
+            return response()->json(['message' => 'Akun tidak memiliki role yang diminta.'], 403);
         }
 
         if (! $user->is_active) {
@@ -68,7 +84,7 @@ class AuthController extends Controller
         )->plainTextToken;
 
         return response()->json([
-            'data' => UserResource::make($user->load(['donorProfile', 'nakesProfile'])),
+            'data' => UserResource::make($user->load(['donorProfile.district', 'nakesProfile'])),
             'token' => $token,
         ]);
     }
@@ -82,6 +98,13 @@ class AuthController extends Controller
 
     public function me(Request $request): UserResource
     {
-        return UserResource::make($request->user()->load(['donorProfile', 'nakesProfile']));
+        return UserResource::make($request->user()->load(['donorProfile.district', 'nakesProfile']));
+    }
+
+    public function phoneAvailability(PhoneAvailabilityRequest $request): JsonResponse
+    {
+        $available = ! User::query()->where('phone', $request->validated('phone'))->exists();
+
+        return response()->json(['available' => $available]);
     }
 }
